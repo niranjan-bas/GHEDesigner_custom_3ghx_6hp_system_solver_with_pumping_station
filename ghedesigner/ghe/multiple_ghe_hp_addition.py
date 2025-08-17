@@ -1,7 +1,8 @@
 
 
 # This module is developed to enable ghedesigner to handle multiple ground heat exchanger and heat pump layouts. The
-# code is custom-built to handle 1-pipe configuration with three ground heat exchangers and six heat pumps.
+# code is custom-built to handle 1-pipe configuration with three ground heat exchangers and six heat pumps with a
+# pumping station connecting first two zones.
 
 import pandas as pd
 from ghedesigner.ghe.gfunction import calc_g_func_for_multiple_lengths
@@ -320,15 +321,19 @@ def calculate_rtf_and_mass_flows(
         m_hp6_design * rtf[5]
     ])
 
+    m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6 = m_dot
+
     # Loop mass flow rate
-    m_loop = beta * np.sum(m_dot)
+    m_loop_hp = (m_hp1 + m_hp2) * beta
+    m_loop_n = m_loop_hp * beta
+    m_loop = m_loop_n + m_hp3 + m_hp4 + m_hp5 + m_hp6
 
     # GHE mass flow rates
     m_ghe1 = m_loop * nbh_ghe1 / nbh_total
     m_ghe2 = m_loop * nbh_ghe2 / nbh_total
     m_ghe3 = m_loop * nbh_ghe3 / nbh_total
 
-    return rtf, m_dot, m_loop, m_ghe1, m_ghe2, m_ghe3
+    return rtf, m_loop_hp, m_loop_n, m_loop, m_dot, m_ghe1, m_ghe2, m_ghe3
 
 
 def compute_ghe_history_terms(
@@ -367,14 +372,15 @@ def compute_ghe_history_terms(
 
 def solve_temperature_matrix(
     i,
-    r1_vals, r2_vals, m_loop, cp,
+    r1_vals, r2_vals, m_loop, m_loop_hp, m_loop_n, cp,
+    C_n, C_hp, C_min, effec,
     m_ghe1, m_ghe2, m_ghe3,
     c_n_ghe1, c_n_ghe2, c_n_ghe3,
     H_n_ghe1, H_n_ghe2, H_n_ghe3,
     nbh_ghe1, nbh_ghe2, nbh_ghe3,
     bhe1, bhe2, bhe3,
     time_array, labels, units,
-    t, q_ghe1, q_ghe2, q_ghe3, results
+    t, q_ghe1, q_ghe2, q_ghe3, t_n_in, t_n_out, t_hp_in, results
 ):
     # Unpack r1 and r2
     r1_hp1, r1_hp2, r1_hp3, r1_hp4, r1_hp5, r1_hp6 = r1_vals
@@ -382,34 +388,38 @@ def solve_temperature_matrix(
 
     # Assemble matrix A
     A = np.array([
-        [1 - (r1_hp1 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 1 - (r1_hp2 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 0, 1 - (r1_hp3 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 0, 0, 1 - (r1_hp4 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 1 - (r1_hp5 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 1 - (r1_hp6 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1 - (r1_hp1 / (m_loop_hp * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 1 - (r1_hp2 / (m_loop_hp * cp)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1],
+        [0, 0, 1 - (r1_hp3 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1 - (r1_hp4 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 1 - (r1_hp5 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 1 - (r1_hp6 / (m_loop * cp)), -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 
-        [0, 0, 0, 0, 0, 0, (m_loop - m_ghe1) * cp, -m_loop * cp, 0, 0, 0, 0, m_ghe1 * cp, 0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe1[i], 0, 0],
-        [0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, m_ghe1 * cp, 0, 0, 0, 0, 0, -m_ghe1 * cp, 0, 0, bhe1.b.H * nbh_ghe1, 0, 0],
+        [0, 0, 0, 0, 0, 0, (m_loop - m_ghe1) * cp, -m_loop * cp, 0, 0, 0, 0, m_ghe1 * cp, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe1[i], 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, m_ghe1 * cp, 0, 0, 0, 0, 0, -m_ghe1 * cp, 0, 0, bhe1.b.H * nbh_ghe1, 0, 0, 0, 0, 0],
 
-        [0, 0, 0, 0, 0, 0, 0, (m_loop - m_ghe2) * cp, -m_loop * cp, 0, 0, 0, 0, m_ghe2 * cp, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe2[i], 0],
-        [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, m_ghe2 * cp, 0, 0, 0, 0, 0, -m_ghe2 * cp, 0, 0, bhe2.b.H * nbh_ghe2, 0],
+        [0, 0, 0, 0, 0, 0, 0, (m_loop - m_ghe2) * cp, -m_loop * cp, 0, 0, 0, 0, m_ghe2 * cp, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe2[i], 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, m_ghe2 * cp, 0, 0, 0, 0, 0, -m_ghe2 * cp, 0, 0, bhe2.b.H * nbh_ghe2, 0, 0, 0, 0],
 
-        [-m_loop * cp, 0, 0, 0, 0, 0, 0, 0, (m_loop - m_ghe3) * cp, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe3[i]],
-        [0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0, 0, 0, -m_ghe3 * cp, 0, 0, bhe3.b.H * nbh_ghe3]
+        [0, 0, 0, 0, 0, 0, 0, 0, (m_loop - m_ghe3) * cp, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0, -m_loop * cp, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe3[i],0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0, 0, 0, -m_ghe3 * cp, 0, 0, bhe3.b.H * nbh_ghe3, 0, 0, 0],
+
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, C_n - effec * C_min, -C_n, effec * C_min],
+        [C_hp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, - effec * C_min, 0, effec * C_min - C_hp],
+        [0, 0, -m_loop * cp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, m_loop - m_loop_n, m_loop_n * cp, 0],
     ])
 
     # Vector B
     B = np.array([
-        r2_hp1 / (m_loop * cp), r2_hp2 / (m_loop * cp), r2_hp3 / (m_loop * cp),
+        r2_hp1 / (m_loop_hp * cp), r2_hp2 / (m_loop_hp * cp), r2_hp3 / (m_loop * cp),
         r2_hp4 / (m_loop * cp), r2_hp5 / (m_loop * cp), r2_hp6 / (m_loop * cp),
-        0, H_n_ghe1[i], 0, 0, 0, H_n_ghe2[i], 0, 0, 0, H_n_ghe3[i], 0, 0
+        0, H_n_ghe1[i], 0, 0, 0, H_n_ghe2[i], 0, 0, 0, H_n_ghe3[i], 0, 0, 0, 0, 0
     ])
 
     # Solve linear system
@@ -420,6 +430,9 @@ def solve_temperature_matrix(
     q_ghe1[i] = X[15]
     q_ghe2[i] = X[16]
     q_ghe3[i] = X[17]
+    t_n_in[i] = X[18]
+    t_n_out[i] = X[19]
+    t_hp_in[i] = X[20]
 
     # Save current row in results
     row = {"Time Step": time_array[i]}
@@ -609,12 +622,15 @@ class MultiGHEHP:
             total_values_ghe1, total_values_ghe2, total_values_ghe3 = np.zeros(n), np.zeros(n), np.zeros(n)
 
             # Initializing mass flow rates
-            (m_hp1_array, m_hp2_array, m_hp3_array, m_hp4_array, m_hp5_array, m_hp6_array, m_loop_array, m_ghe1_array,
-             m_ghe2_array, m_ghe3_array) = (np.zeros(n) for _ in range(10))
+            (m_hp1_array, m_hp2_array, m_hp3_array, m_hp4_array, m_hp5_array, m_hp6_array, m_loop_array,
+             m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array, m_ghe3_array) = (np.zeros(n) for _ in range(12))
 
             # Initializing temperatures
             t = np.full((n, 15), tg)
             t[0, :] = tg  # T1 through T_ghe2_ext
+            t_n_in = np.full(n, tg)
+            t_n_out = np.full(n, tg)
+            t_hp_in = np.full(n, tg)
 
             # Extracting net heating loads
             q_net_htg_hp1, q_net_htg_hp2, q_net_htg_hp3, q_net_htg_hp4, q_net_htg_hp5, q_net_htg_hp6 = (
@@ -629,9 +645,9 @@ class MultiGHEHP:
 
             labels = [
                 "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "Tf_ghe1", "Tf_ghe2", "Tf_ghe3",
-                "T_ghe1_ext", "T_ghe2_ext", "T_ghe3_ext", "q_ghe1", "q_ghe2", "q_ghe3"
+                "T_ghe1_ext", "T_ghe2_ext", "T_ghe3_ext", "q_ghe1", "q_ghe2", "q_ghe3", "T_n_in", "T_n_out", "T_hp_in"
             ]
-            units = ["°C"] * 16 + ["W/m", "W/m", "W/m"]
+            units = ["°C"] * 15 + ["W/m", "W/m", "W/m"] + ["°C", "°C", "°C"]
 
             for i in range(1, n):
                 if (np.isclose(q_net_htg_hp1[i], 0) and np.isclose(q_net_htg_hp2[i], 0)
@@ -639,6 +655,9 @@ class MultiGHEHP:
                         and np.isclose(q_net_htg_hp5[i], 0) and np.isclose(q_net_htg_hp6[i], 0)):
                     t[i, :] = t[i - 1, :]
                     q_ghe1[i], q_ghe2[i], q_ghe3[i] = (0, 0, 0)
+                    t_n_in[i] = t_n_in[i-1]
+                    t_n_out[i] = t_n_out[i - 1]
+                    t_hp_in[i] = t_hp_in[i - 1]
 
                 # Import hourly heating and cooling loads
                 h, c = get_hourly_h_c(i, df1)
@@ -698,7 +717,7 @@ class MultiGHEHP:
                 # when I checked back later I think the paragraph above is not needed. Even than I am not deleting it
                 # because maybe sometime it might make sense.
 
-                rtf, m_dot, m_loop, m_ghe1, m_ghe2, m_ghe3 = calculate_rtf_and_mass_flows(
+                rtf, m_loop, m_loop_hp, m_loop_n, m_dot, m_ghe1, m_ghe2, m_ghe3 = calculate_rtf_and_mass_flows(
                     q_net_htg, t_eft,
                     c1_htg, c2_htg, c3_htg,
                     c1_clg, c2_clg, c3_clg,
@@ -709,11 +728,10 @@ class MultiGHEHP:
                 )
 
                 m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6 = m_dot
-
                 # Storing these values
-                values = [m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6, m_loop, m_ghe1, m_ghe2, m_ghe3]
+                values = [m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6, m_loop, m_loop_hp, m_loop_n, m_ghe1, m_ghe2, m_ghe3]
                 arrays = [m_hp1_array, m_hp2_array, m_hp3_array, m_hp4_array, m_hp5_array, m_hp6_array,
-                          m_loop_array, m_ghe1_array, m_ghe2_array, m_ghe3_array]
+                          m_loop_array, m_loop_array, m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array, m_ghe3_array]
 
                 for arr, val in zip(arrays, values):
                     arr[i] = val
@@ -728,11 +746,17 @@ class MultiGHEHP:
                     H_n_ghe1, H_n_ghe2, H_n_ghe3
                 )
 
+                # these values are defined after the addition of pumping station
+                C_n = m_loop_n * cp
+                C_hp = m_loop_hp * cp
+                C_min = min(C_n, C_hp)
+                effec = 0.8
+
                 # from multiple_ghe_hp_addition import solve_temperature_matrix
                 X = solve_temperature_matrix(
-                    i, r1, r2, m_loop, cp, m_ghe1, m_ghe2, m_ghe3, c_n_ghe1, c_n_ghe2, c_n_ghe3, H_n_ghe1, H_n_ghe2,
+                    i, r1, r2, m_loop, m_loop_hp, m_loop_n,  cp, C_n, C_hp, C_min, effec,  m_ghe1, m_ghe2, m_ghe3, c_n_ghe1, c_n_ghe2, c_n_ghe3, H_n_ghe1, H_n_ghe2,
                     H_n_ghe3, nbh_ghe1, nbh_ghe2, nbh_ghe3, self.bhe1, self.bhe2, self.bhe3, time_array, labels, units,
-                    t, q_ghe1, q_ghe2, q_ghe3, results)
+                    t, q_ghe1, q_ghe2, q_ghe3, t_n_in, t_n_out, t_hp_in, results)
 
             # Create DataFrame and insert units as second row
             df = pd.DataFrame(results)
