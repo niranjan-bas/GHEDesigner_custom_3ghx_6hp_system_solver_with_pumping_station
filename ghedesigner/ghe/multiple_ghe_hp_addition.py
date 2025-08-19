@@ -1,5 +1,3 @@
-
-
 # This module is developed to enable ghedesigner to handle multiple ground heat exchanger and heat pump layouts. The
 # code is custom-built to handle 1-pipe configuration with three ground heat exchangers and six heat pumps with a
 # pumping station connecting first two zones.
@@ -17,7 +15,7 @@ from ghedesigner.ghe.coaxial_borehole import get_bhe_object
 file_path_hp_loads = "MultipleGHE-HP_heatpumploads_DULUTH_3ghe-6hp.csv"
 file_path_cases = "3ghe-6hp_case.csv"
 
-selected_configuration = "3ghe-6hp_1-pipe"
+selected_configuration = "3ghe-6hp_1-pipe_w_pumping_station"
 selected_case = "Case: 1-pipe"
 
 
@@ -54,7 +52,7 @@ n = time_array_size()
 
 
 def read_case_data(cases_path, selected_configuration: str, selected_case: str):
-    if selected_configuration == "3ghe-6hp_1-pipe":
+    if selected_configuration == "3ghe-6hp_1-pipe_w_pumping_station":
 
         """Reads selected case data and extracts parameters."""
         df_cases = pd.read_csv(cases_path)
@@ -66,35 +64,29 @@ def read_case_data(cases_path, selected_configuration: str, selected_case: str):
         n_rows3, n_cols3 = int(case_data["n_rows3"]), int(case_data["n_columns3"])
         b_spacing = case_data["b_spacing"]
 
-        # Heat pump design flowrates
-        (m_hp1_design, m_hp2_design, m_hp3_design,
-        m_hp4_design, m_hp5_design, m_hp6_design) = (
-        case_data["m_hp1"], case_data["m_hp2"], case_data["m_hp3"],
-        case_data["m_hp4"], case_data["m_hp5"], case_data["m_hp6"]
-        )
-
-        # Boreholes per GHE and GHE flowrates
-        nbh1, nbh2, nbh3 = case_data["nbh_1GHE"], case_data["nbh_2GHE"], case_data["nbh_3GHE"]
-        m_ghe1, m_ghe2, m_ghe3 = case_data["m_ghe1"], case_data["m_ghe2"], case_data["m_ghe3"]
+        m_ghe1_design, m_ghe2_design, m_ghe3_design = (case_data["m_ghe1_design"], case_data["m_ghe2_design"],
+                                                       case_data["m_ghe3_design"])
 
         # Single HP values
-        (m_hp1_single_as, m_hp2_single_as, m_hp3_single_as, m_hp_single_wtw) = (
-            case_data["m_hp1_single_WTA"], case_data["m_hp2_single_WTA"],
-            case_data["m_hp3_single_WTA"], case_data["m_hp_single_WTW"]
+        (m_hp1_single, m_hp2_single, m_hp3_single, m_hp4_single, m_hp5_single, m_hp6_single) = (
+            case_data["m_hp1_single"], case_data["m_hp2_single"], case_data["m_hp3_single"], case_data["m_hp4_single"],
+            case_data["m_hp5_single"], case_data["m_hp6_single"]
         )
 
-        return (n_rows1, n_cols1, n_rows2, n_cols2, n_rows3, n_cols3, b_spacing,
-                m_hp1_design, m_hp2_design, m_hp3_design, m_hp4_design, m_hp5_design, m_hp6_design,
-                nbh1, nbh2, nbh3, m_ghe1, m_ghe2, m_ghe3,
-                m_hp1_single_as, m_hp2_single_as, m_hp3_single_as, m_hp_single_wtw)
+        #beta values
+        (beta_loop, beta_ishx_loop) = case_data["beta_loop"], case_data["beta_ishx_loop"]
+
+        return (n_rows1, n_cols1, n_rows2, n_cols2, n_rows3, n_cols3, b_spacing, m_ghe1_design, m_ghe2_design,
+                m_ghe3_design, m_hp1_single, m_hp2_single, m_hp3_single, m_hp4_single, m_hp5_single, m_hp6_single,
+                beta_loop, beta_ishx_loop)
     else:
         print("Configuration not recognized")
 
 
-if selected_configuration == "3ghe-6hp_1-pipe":
-    (n_rows1, n_cols1, n_rows2, n_cols2, n_rows3, n_cols3, b_spacing, m_hp1_design, m_hp2_design, m_hp3_design,
-    m_hp4_design, m_hp5_design, m_hp6_design, nbh1, nbh2, nbh3, m_ghe1, m_ghe2, m_ghe3, m_hp1_single_as, m_hp2_single_as,
-    m_hp3_single_as, m_hp_single_wtw) = (read_case_data(file_path_cases, selected_configuration, selected_case))
+if selected_configuration == "3ghe-6hp_1-pipe_w_pumping_station":
+    (n_rows1, n_cols1, n_rows2, n_cols2, n_rows3, n_cols3, b_spacing, m_ghe1_design, m_ghe2_design, m_ghe3_design,
+     m_hp1_single, m_hp2_single, m_hp3_single, m_hp4_single, m_hp5_single, m_hp6_single, beta_loop, beta_ishx_loop
+     ) = (read_case_data(file_path_cases, selected_configuration, selected_case))
 
 else:
     print("Configuration not recognized")
@@ -262,7 +254,6 @@ def calculate_hp_capacity(
     t_eft,
     c1_htg, c2_htg, c3_htg,
     c1_clg, c2_clg, c3_clg,
-    m_design, m_single,
     q_net_htg
 ):
     """
@@ -273,7 +264,7 @@ def calculate_hp_capacity(
     capacity_clg = c1_clg * t_eft**2 + c2_clg * t_eft + c3_clg
 
     # Choose heating or cooling based on sign of load
-    hp_capacity = np.where(q_net_htg > 0, capacity_htg, capacity_clg) * (m_design / m_single)
+    hp_capacity = np.where(q_net_htg > 0, capacity_htg, capacity_clg)
 
     return hp_capacity
 
@@ -282,11 +273,9 @@ def calculate_rtf_and_mass_flows(
     q_net_htg, t_eft,
     c1_htg, c2_htg, c3_htg,
     c1_clg, c2_clg, c3_clg,
-    m_design, m_single,
-    m_hp1_design, m_hp2_design, m_hp3_design,
-    m_hp4_design, m_hp5_design, m_hp6_design,
+    m_hp1_single, m_hp2_single, m_hp3_single, m_hp4_single, m_hp5_single, m_hp6_single,
     nbh_ghe1, nbh_ghe2, nbh_ghe3, nbh_total,
-    beta=1.5
+    beta_loop, beta_ishx_loop, cp
 ):
     """
     Computes runtime fractions, heat pump mass flow rates, loop flow, and GHE flows.
@@ -303,37 +292,37 @@ def calculate_rtf_and_mass_flows(
     capacity_clg = c1_clg * t_eft**2 + c2_clg * t_eft + c3_clg
 
     # Select appropriate capacity depending on heating or cooling
-    hp_capacity = np.where(q_net_htg > 0, capacity_htg, capacity_clg) * (m_design / m_single)
+    hp_capacity = np.where(q_net_htg > 0, capacity_htg, capacity_clg)
 
-    # Compute run-time fraction (clip to [0, 1])
-    with np.errstate(divide='ignore', invalid='ignore'):
-        rtf = np.abs(q_net_htg) / np.abs(hp_capacity)
-        rtf = np.where(np.isnan(rtf), 0, rtf)
-        rtf = np.clip(rtf, 0, 1)
+    rtf = np.abs(q_net_htg)/np.abs(hp_capacity)
 
     # Individual HP mass flow rates
     m_dot = np.array([
-        m_hp1_design * rtf[0],
-        m_hp2_design * rtf[1],
-        m_hp3_design * rtf[2],
-        m_hp4_design * rtf[3],
-        m_hp5_design * rtf[4],
-        m_hp6_design * rtf[5]
+        m_hp1_single * rtf[0],
+        m_hp2_single * rtf[1],
+        m_hp3_single * rtf[2],
+        m_hp4_single * rtf[3],
+        m_hp5_single * rtf[4],
+        m_hp6_single * rtf[5]
     ])
 
     m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6 = m_dot
 
     # Loop mass flow rate
-    m_loop_hp = (m_hp1 + m_hp2) * beta
-    m_loop_n = m_loop_hp * beta
-    m_loop = m_loop_n + m_hp3 + m_hp4 + m_hp5 + m_hp6
+    m_loop_hp = (m_hp1 + m_hp2) * beta_loop
+    m_loop_n = m_loop_hp * beta_ishx_loop
+    m_loop = (m_loop_n + m_hp3 + m_hp4 + m_hp5 + m_hp6) * beta_loop
 
     # GHE mass flow rates
     m_ghe1 = m_loop * nbh_ghe1 / nbh_total
     m_ghe2 = m_loop * nbh_ghe2 / nbh_total
     m_ghe3 = m_loop * nbh_ghe3 / nbh_total
 
-    return rtf, m_loop_hp, m_loop_n, m_loop, m_dot, m_ghe1, m_ghe2, m_ghe3
+    C_n = m_loop_n * cp
+    C_hp = m_loop_hp * cp
+    C_min = min(C_n, C_hp)
+
+    return rtf, m_loop_hp, m_loop_n, m_loop, m_dot, m_ghe1, m_ghe2, m_ghe3, C_hp, C_n, C_min
 
 
 def compute_ghe_history_terms(
@@ -406,13 +395,13 @@ def solve_temperature_matrix(
         [0, 0, 0, 0, 0, 0, 0, m_ghe2 * cp, 0, 0, 0, 0, 0, -m_ghe2 * cp, 0, 0, bhe2.b.H * nbh_ghe2, 0, 0, 0, 0],
 
         [0, 0, 0, 0, 0, 0, 0, 0, (m_loop - m_ghe3) * cp, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0, -m_loop * cp, 0, 0],
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe3[i],0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, c_n_ghe3[i], 0, 0, 0],
         [0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 2, 0, 0, -1, 0, 0, 0, 0, 0, 0],
         [0, 0, 0, 0, 0, 0, 0, 0, m_ghe3 * cp, 0, 0, 0, 0, 0, -m_ghe3 * cp, 0, 0, bhe3.b.H * nbh_ghe3, 0, 0, 0],
 
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, C_n - effec * C_min, -C_n, effec * C_min],
         [C_hp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, - effec * C_min, 0, effec * C_min - C_hp],
-        [0, 0, -m_loop * cp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, m_loop - m_loop_n, m_loop_n * cp, 0],
+        [0, 0, -m_loop * cp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (m_loop - m_loop_n) * cp, m_loop_n * cp, 0],
     ])
 
     # Vector B
@@ -474,12 +463,19 @@ class MultiGHEHP:
         # This is layout specific (My addition)
         self.n_rows1, self.n_rows2, self.n_rows3 = n_rows1, n_rows2, n_rows3,
         self.n_cols1, self.n_cols2, self.n_cols3 = n_cols1, n_cols2, n_cols3
-        self.nbh1, self.nbh2, self.nbh3 = nbh1, nbh2, nbh3
-        self.m_ghe1, self.m_ghe2, self.m_ghe3 = m_ghe1, m_ghe2, m_ghe3
+        self.nbh1 = self.n_rows1 * self.n_cols1
+        self.nbh2 = self.n_rows2 * self.n_cols2
+        self.nbh3 = self.n_rows3 * self.n_cols3
+        self.m_ghe1_design = m_ghe1_design
+        self.m_ghe2_design = m_ghe2_design
+        self.m_ghe3_design = m_ghe3_design
+        self.m_hp1_single, self.m_hp2_single, self.mhp3_single = m_hp1_single, m_hp2_single, m_hp3_single
+        self.m_hp4_single, self.m_hp5_single, self.mhp6_single = m_hp4_single, m_hp5_single, m_hp6_single
+        self.beta_loop, self.beta_ishx_loop = beta_loop, beta_ishx_loop
 
-        self.m_ghe1_borehole = float(self.m_ghe1) / float(self.nbh1)
-        self.m_ghe2_borehole = float(self.m_ghe2) / float(self.nbh2)
-        self.m_ghe3_borehole = float(self.m_ghe3) / float(self.nbh3)
+        self.m_ghe1_borehole = float(self.m_ghe1_design) / float(self.nbh1)
+        self.m_ghe2_borehole = float(self.m_ghe2_design) / float(self.nbh2)
+        self.m_ghe3_borehole = float(self.m_ghe3_design) / float(self.nbh3)
         self.log_time = np.linspace(-10, 4, 25).tolist()
 
         # Borehole Heat Exchanger
@@ -583,7 +579,7 @@ class MultiGHEHP:
 
     def _simulate_detailed(self):
         # My part of code for multiple GHE systems begins here
-        if selected_configuration == "3ghe-6hp_1-pipe":
+        if selected_configuration == "3ghe-6hp_1-pipe_w_pumping_station":
 
             ts = self.bhe1_eq.t_s  # (-)
             tg = self.bhe1.soil.ugt  # (Celsius)
@@ -623,7 +619,8 @@ class MultiGHEHP:
 
             # Initializing mass flow rates
             (m_hp1_array, m_hp2_array, m_hp3_array, m_hp4_array, m_hp5_array, m_hp6_array, m_loop_array,
-             m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array, m_ghe3_array) = (np.zeros(n) for _ in range(12))
+             m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array, m_ghe3_array, C_hp_array, C_n_array,
+             C_min_array) = (np.zeros(n) for _ in range(15))
 
             # Initializing temperatures
             t = np.full((n, 15), tg)
@@ -691,22 +688,15 @@ class MultiGHEHP:
                 c2_clg = np.array([c2_hp1_clg, c2_hp2_clg, c2_hp3_clg, c2_hp4_clg, c2_hp5_clg, c2_hp6_clg])
                 c3_clg = np.array([c3_hp1_clg, c3_hp2_clg, c3_hp3_clg, c3_hp4_clg, c3_hp5_clg, c3_hp6_clg])
 
-                m_design = np.array(
-                    [m_hp1_design, m_hp2_design, m_hp3_design, m_hp4_design, m_hp5_design, m_hp6_design])
-                m_single = np.array(
-                    [m_hp1_single_as, m_hp_single_wtw, m_hp2_single_as, m_hp_single_wtw, m_hp3_single_as,
-                     m_hp_single_wtw])
-
                 q_net_htg = np.array(
                     [q_net_htg_hp1[i], q_net_htg_hp2[i], q_net_htg_hp3[i], q_net_htg_hp4[i], q_net_htg_hp5[i],
                      q_net_htg_hp6[i]])
 
                 # Get capacity
-                hp_capacity = calculate_hp_capacity(t_eft, c1_htg, c2_htg, c3_htg, c1_clg, c2_clg, c3_clg, m_design,
-                                                    m_single, q_net_htg)
+                #hp_capacity = calculate_hp_capacity(t_eft, c1_htg, c2_htg, c3_htg, c1_clg, c2_clg, c3_clg, q_net_htg)
 
                 # Unpack
-                # hp1_capacity, hp2_capacity, hp3_capacity, hp4_capacity, hp5_capacity, hp6_capacity = hp_capacity
+                #hp1_capacity, hp2_capacity, hp3_capacity, hp4_capacity, hp5_capacity, hp6_capacity = hp_capacity
 
                 # I am introducing the scaling factor here (m_hp3_design/m_hp_single) because loads taken are for
                 # whole building but heat pump used is only one. Obviously the heat pump is not able to handle all
@@ -717,21 +707,24 @@ class MultiGHEHP:
                 # when I checked back later I think the paragraph above is not needed. Even than I am not deleting it
                 # because maybe sometime it might make sense.
 
-                rtf, m_loop, m_loop_hp, m_loop_n, m_dot, m_ghe1, m_ghe2, m_ghe3 = calculate_rtf_and_mass_flows(
+                rtf, m_loop_hp, m_loop_n, m_loop, m_dot, m_ghe1, m_ghe2, m_ghe3, C_hp, C_n, C_min = calculate_rtf_and_mass_flows(
                     q_net_htg, t_eft,
                     c1_htg, c2_htg, c3_htg,
                     c1_clg, c2_clg, c3_clg,
-                    m_design, m_single,
-                    m_hp1_design, m_hp2_design, m_hp3_design,
-                    m_hp4_design, m_hp5_design, m_hp6_design,
-                    nbh_ghe1, nbh_ghe2, nbh_ghe3, nbh_total
+                    m_hp1_single, m_hp2_single, m_hp3_single,
+                    m_hp4_single, m_hp5_single, m_hp6_single,
+                    nbh_ghe1, nbh_ghe2, nbh_ghe3, nbh_total,
+                    beta_loop, beta_ishx_loop, cp
                 )
 
                 m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6 = m_dot
+
                 # Storing these values
-                values = [m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6, m_loop, m_loop_hp, m_loop_n, m_ghe1, m_ghe2, m_ghe3]
+                values = [m_hp1, m_hp2, m_hp3, m_hp4, m_hp5, m_hp6, m_loop, m_loop_hp, m_loop_n, m_ghe1, m_ghe2, m_ghe3,
+                          C_hp, C_n, C_min]
                 arrays = [m_hp1_array, m_hp2_array, m_hp3_array, m_hp4_array, m_hp5_array, m_hp6_array,
-                          m_loop_array, m_loop_array, m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array, m_ghe3_array]
+                          m_loop_array, m_loop_hp_array, m_loop_n_array, m_ghe1_array, m_ghe2_array,
+                          m_ghe3_array, C_hp_array, C_n_array, C_min_array]
 
                 for arr, val in zip(arrays, values):
                     arr[i] = val
@@ -745,13 +738,7 @@ class MultiGHEHP:
                     total_values_ghe1, total_values_ghe2, total_values_ghe3,
                     H_n_ghe1, H_n_ghe2, H_n_ghe3
                 )
-
-                # these values are defined after the addition of pumping station
-                C_n = m_loop_n * cp
-                C_hp = m_loop_hp * cp
-                C_min = min(C_n, C_hp)
                 effec = 0.8
-
                 # from multiple_ghe_hp_addition import solve_temperature_matrix
                 X = solve_temperature_matrix(
                     i, r1, r2, m_loop, m_loop_hp, m_loop_n,  cp, C_n, C_hp, C_min, effec,  m_ghe1, m_ghe2, m_ghe3, c_n_ghe1, c_n_ghe2, c_n_ghe3, H_n_ghe1, H_n_ghe2,
